@@ -19,3 +19,10 @@ The launcher banner (app/src/main/res/drawable-xhdpi/banner.png, master copy art
 contains the text
 "Protect TV" set in Inter Bold by Rasmus Andersson, converted to outlines (see art/make_banner.py).
 Inter is licensed under the SIL Open Font License 1.1 (https://openfontlicense.org).
+
+The app's typeface is Inter by Rasmus Andersson, Copyright (c) 2016 The Inter Project Authors
+(https://github.com/rsms/inter). Four static fonts from the official Inter 4.1 release
+(Inter-Medium, Inter-SemiBold, Inter-Bold and Inter-ExtraBold) are bundled unmodified, renamed
+to app/src/main/res/font/inter_medium.ttf, inter_semibold.ttf, inter_bold.ttf and
+inter_extrabold.ttf. Inter is licensed under the SIL Open Font License, Version 1.1
+(https://openfontlicense.org).

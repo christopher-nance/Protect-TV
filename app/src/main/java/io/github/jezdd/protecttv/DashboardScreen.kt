@@ -2,43 +2,31 @@ package io.github.jezdd.protecttv
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.text.format.DateFormat
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
-import kotlin.math.roundToInt
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,30 +34,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import java.time.LocalTime
+import kotlin.math.roundToInt
 
 /** The camera list, loaded once above the sections so switching tabs doesn't fetch it again. */
 @Stable
@@ -123,11 +107,12 @@ class CameraGridUi {
 }
 
 /**
- * The Cameras section: a header line (console name, camera count, console load, advice) with a
- * Refresh button, above the camera grid.
+ * The Cameras section: the camera grid, and under it one line of key hints, anything the user
+ * should switch on in Protect for live video, and Refresh.
  */
 @Composable
 fun CamerasScreen(
+    consoleName: String?,
     state: CameraListState,
     settings: AppSettings,
     network: NetworkState,
@@ -139,68 +124,15 @@ fun CamerasScreen(
     onReviewCertificate: (ConsoleCertificateChangedException) -> Unit,
 ) {
     val cameras = state.cameras
-    val loading = state.loading
-    val error = state.error
-    val context = LocalContext.current
-    val appVersion = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
-    }
     val consoleDevice = network.snapshot?.console?.takeIf { settings.showNetwork && network.status is NetworkStatus.Ok }
-    val consoleStats = consoleDevice?.stats
-    val consoleBusy = network.issues.any { it.kind == IssueKind.CPU_HIGH && it.deviceId != null && it.deviceId == consoleDevice?.id }
+    val busyCpu = consoleDevice?.stats?.cpuPct?.takeIf {
+        network.issues.any { i -> i.kind == IssueKind.CPU_HIGH && i.deviceId != null && i.deviceId == consoleDevice.id }
+    }
+    val listShown = !state.loading && state.error == null && cameras.isNotEmpty()
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                // e.g. "Home NVR · 3 cameras · 192.168.1.1 · v1.3.1"
-                val cameraCount = if (loading) null else "${cameras.size} camera${if (cameras.size == 1) "" else "s"}"
-                val subtitle = listOfNotNull(state.consoleInfo?.name, cameraCount, state.api.host.ifEmpty { null }, appVersion?.let { "v$it" })
-                    .joinToString("  ·  ")
-                Text(subtitle, color = TvColors.TextDim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val stats = consoleStats
-                if (stats != null) Text(
-                    buildAnnotatedString {
-                        append("Console")
-                        stats.cpuPct?.let {
-                            append("  ·  ")
-                            withStyle(SpanStyle(color = if (consoleBusy) TvColors.Warning else TvColors.TextDim)) {
-                                append(if (consoleBusy) "CPU ${it.roundToInt()}% (busy)" else "CPU ${it.roundToInt()}%")
-                            }
-                        }
-                        stats.memPct?.let {
-                            val high = it >= HealthRules.MEMORY_HIGH_PCT
-                            append("  ·  ")
-                            withStyle(SpanStyle(color = if (high) TvColors.Warning else TvColors.TextDim)) {
-                                append(if (high) "Mem ${it.roundToInt()}% (high)" else "Mem ${it.roundToInt()}%")
-                            }
-                        }
-                        stats.uptimeSec?.let { append("  ·  Up ${formatUptime(it)}") }
-                    },
-                    color = TvColors.TextDim,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!loading && error == null) {
-                    // Protect TV never changes Protect settings, so tell the user what to switch on themselves.
-                    val liveGridActive = settings.liveGrid && cameras.size <= AppSettings.MAX_LIVE_GRID_CAMERAS
-                    val offCount = cameras.count { it.rtspOff }
-                    val highOnlyCount = if (liveGridActive) cameras.count { it.highOnly } else 0
-                    val busyCpu = consoleStats?.cpuPct?.takeIf { consoleBusy }
-                    val hints = listOfNotNull(
-                        busyCpu?.let { "Console busy (CPU ${it.roundToInt()}%) – live video may stutter" },
-                        if (offCount > 0) "${cameraWord(offCount)} RTSP off – turn it on in UniFi Protect for live video" else null,
-                        if (highOnlyCount > 0) "${cameraWord(highOnlyCount)} only High quality on – turn on Medium in Protect for live video in the grid" else null,
-                    )
-                    hints.forEach { Text(it, color = TvColors.Warning, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                }
-            }
-            Spacer(Modifier.width(24.dp))
-            // Kept clear of the focus scale so the enlarged button stays inside the safe margin.
-            TvButton("Refresh", onClick = onRefresh, modifier = Modifier.padding(end = 4.dp))
-        }
-        Spacer(Modifier.height(10.dp))
         CameraArea(
+            consoleName = consoleName,
             state = state,
             settings = settings,
             ui = ui,
@@ -210,16 +142,47 @@ fun CamerasScreen(
             onOpenSettings = onOpenSettings,
             onReviewCertificate = onReviewCertificate,
             modifier = Modifier.fillMaxWidth().weight(1f),
+            spacing = Tv.Space4,
         )
+        if (listShown) {
+            // As slim as the Refresh button allows, so the tiles keep as much height as they can.
+            Spacer(Modifier.height(Tv.Space2))
+            Row(Modifier.fillMaxWidth().height(32.dp), verticalAlignment = Alignment.CenterVertically) {
+                TvText("OK: full screen · Menu: sections", Tv.Small)
+                // Protect TV never changes Protect settings, so it says what to switch on there.
+                val liveGridActive = settings.liveGrid && cameras.size <= AppSettings.MAX_LIVE_GRID_CAMERAS
+                val hints = cameraFooterHints(
+                    rtspOffNames = cameras.filter { it.rtspOff }.map { it.name },
+                    highOnlyNames = if (liveGridActive) cameras.filter { it.highOnly }.map { it.name } else emptyList(),
+                    snapshotSeconds = settings.snapshotSeconds,
+                    busyCpuPct = busyCpu?.roundToInt(),
+                )
+                // Every note that applies: one fits on a line; more go on two lines a size smaller.
+                TvText(
+                    hints.joinToString(" · "),
+                    if (hints.size > 1) Tv.Caption else Tv.Small,
+                    color = if (busyCpu != null && hints.size == 1) Tv.Warning else Tv.TextDim,
+                    align = TextAlign.End,
+                    maxLines = if (hints.size > 1) 2 else 1,
+                    modifier = Modifier.weight(1f).padding(horizontal = Tv.Space5),
+                )
+                // Kept clear of the focus growth so the ring stays inside the safe margin.
+                TvButton("Refresh", onClick = onRefresh, compact = true, modifier = Modifier.padding(end = Tv.Space2))
+            }
+        }
     }
 }
 
 /**
- * The camera grid with its loading, error and empty states. Used by the Cameras section and,
- * at two-thirds width, by the Wall. OK on a tile calls [onOpenCamera] with the camera's index.
+ * The camera grid with its loading, error and empty states. Used by the Cameras section and, at
+ * a little over half the width, by the Wall. OK on a tile calls [onOpenCamera] with the camera's index.
+ *
+ * @param emptySlots fill the last row with dashed "Empty slot" placeholders (the Wall).
+ * @param wallTiles the Wall's smaller name bar, for its narrower tiles beside the rail.
  */
 @Composable
 fun CameraArea(
+    consoleName: String?,
     state: CameraListState,
     settings: AppSettings,
     ui: CameraGridUi,
@@ -229,8 +192,12 @@ fun CameraArea(
     onOpenSettings: () -> Unit,
     onReviewCertificate: (ConsoleCertificateChangedException) -> Unit,
     modifier: Modifier = Modifier,
+    spacing: Dp = Tv.Space4,
+    emptySlots: Boolean = false,
+    wallTiles: Boolean = false,
 ) {
     val cameras = state.cameras
+    val console = consoleName ?: state.api.host.ifEmpty { "the console" }
     // A certificate mismatch met after the list was loaded (by a snapshot, or by an encrypted
     // live tile) never reaches the list's own error state, so it is picked up here: the grid is
     // replaced by the same panel, which also stops every tile from retrying the refused handshake.
@@ -263,16 +230,22 @@ fun CameraArea(
     }
     Box(modifier) {
         when {
-            state.loading -> MessagePanel(title = "Connecting to ${state.api.host.ifEmpty { "the console" }}…")
+            // A still panel with a stepped bar: no spinner anywhere in the app.
+            state.loading -> StatePanel(
+                title = "Connecting to $console",
+                body = "Reading the camera list.",
+                progressStep = 1,
+            )
 
             error != null -> {
                 val change = state.certificateChange ?: liveChange
                 val first = remember { FocusRequester() }
                 ContentEntry(focus, "camera-error") { first.requestFocus() }
-                MessagePanel(
+                StatePanel(
                     title = if (change != null) "Console identity changed" else "Couldn't load cameras",
+                    glyph = if (change != null) Glyph.SHIELD else null,
+                    glyphColor = Tv.AccentText,
                     body = error,
-                    bodyColor = TvColors.Error,
                     detail = if (change != null) "Cameras stay paused until you review the new certificate." else null,
                 ) {
                     if (change != null) {
@@ -286,10 +259,18 @@ fun CameraArea(
                 }
             }
 
-            cameras.isEmpty() -> MessagePanel(
-                title = "No connected cameras found",
-                body = "Cameras that are offline or still adopting are hidden.",
-            )
+            cameras.isEmpty() -> {
+                val first = remember { FocusRequester() }
+                ContentEntry(focus, "camera-empty") { first.requestFocus() }
+                StatePanel(
+                    title = "No cameras on $console yet",
+                    glyph = Glyph.CAMERA,
+                    body = "Protect TV is connected, but UniFi Protect reports no connected cameras. Cameras that are " +
+                        "offline or still adopting are hidden. Adopt a camera in the Protect app, then press Check again.",
+                ) {
+                    TvButton("Check again", onClick = onRetry, focusRequester = first)
+                }
+            }
 
             else -> CameraGrid(
                 api = state.api,
@@ -298,6 +279,9 @@ fun CameraArea(
                 ui = ui,
                 focus = focus,
                 onOpenCamera = onOpenCamera,
+                spacing = spacing,
+                emptySlots = emptySlots,
+                wallTiles = wallTiles,
             )
         }
     }
@@ -313,6 +297,9 @@ fun CameraGrid(
     focus: ContentFocus,
     onOpenCamera: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    spacing: Dp = Tv.Space4,
+    emptySlots: Boolean = false,
+    wallTiles: Boolean = false,
 ) {
     val requesters = remember(cameras) { List(cameras.size) { FocusRequester() } }
     // Bring the tile that had focus last back on screen (after full screen, or a tab switch).
@@ -322,20 +309,25 @@ fun CameraGrid(
         // Size tiles so every row fits on screen (up to 3 rows; more than that scrolls), with the
         // column count that gives the largest tiles in this area: the Wall's camera area is much
         // narrower than the Cameras section's, and one camera gets the whole area.
-        val spacing = 16.dp
-        val pad = 8.dp
-        val columns = cameraGridColumns(cameras.size, maxWidth.value, maxHeight.value, spacing.value, pad.value)
-        val tileWidth = cameraTileWidthDp(cameras.size, columns, maxWidth.value, maxHeight.value, spacing.value, pad.value).dp
-        val gridWidth = minOf(maxWidth, tileWidth * columns + spacing * (columns - 1) + pad * 2)
-        // Too narrow for "RTSP OFF" next to a 12-hour time.
-        val compactTiles = tileWidth < 210.dp
+        val columns = cameraGridColumns(cameras.size, maxWidth.value, maxHeight.value, spacing.value, 0f)
+        val tileWidth = cameraTileWidthDp(cameras.size, columns, maxWidth.value, maxHeight.value, spacing.value, 0f).dp
+        val gridWidth = minOf(maxWidth, tileWidth * columns + spacing * (columns - 1))
+        // The word "Snapshot" goes only where a tile is too narrow for a name beside it (the
+        // Wall with three columns); in the Cameras section the name bar is the same at every size.
+        val snapshotWord = tileWidth >= 200.dp
+        // The focused tile grows by 4% and carries its ring with it, so a large tile (one camera
+        // filling the area) reaches further beyond its bounds than the usual focus room.
+        val room = maxOf(Tv.FocusRoom, tileWidth * (9f / 16f) * 0.02f + 6.dp)
+        val slots = if (emptySlots && cameras.size > 1) (columns - cameras.size % columns) % columns else 0
+        // The grid reaches a little beyond its area on every side, so the focused tile's ring and
+        // growth aren't clipped at the edges; the padding puts the tiles back where they belong.
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             state = ui.gridState,
             horizontalArrangement = Arrangement.spacedBy(spacing),
             verticalArrangement = Arrangement.spacedBy(spacing),
-            contentPadding = PaddingValues(pad),
-            modifier = Modifier.width(gridWidth).fillMaxHeight(),
+            contentPadding = PaddingValues(room),
+            modifier = Modifier.bleed(room).width(gridWidth + room * 2).fillMaxHeight(),
         ) {
             items(cameras.size, key = { cameras[it].id }) { i ->
                 CameraTile(
@@ -346,19 +338,29 @@ fun CameraGrid(
                     live = settings.liveGrid && cameras.size <= AppSettings.MAX_LIVE_GRID_CAMERAS,
                     snapshotSeconds = settings.snapshotSeconds,
                     useRtsps = settings.useRtsps,
-                    compact = compactTiles,
+                    wallBar = wallTiles,
+                    snapshotWord = snapshotWord,
                     focusRequester = requesters[i],
                     onFocused = { ui.lastFocused = i },
                     onClick = { onOpenCamera(i) },
                 )
             }
+            items(slots, key = { "empty-slot-$it" }) {
+                Box(
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f).dashedBorder(Tv.Line, Tv.RadiusPanel),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    TvText("Empty slot", Tv.Caption, color = Tv.TextMuted)
+                }
+            }
         }
     }
 }
 
-/** "1 camera has" / "2 cameras have". */
-private fun cameraWord(count: Int) = if (count == 1) "1 camera has" else "$count cameras have"
-
+/**
+ * A camera tile, 16:9: the picture, a bar along the bottom with the name and either the LIVE
+ * pill or the time of the snapshot, and "RTSP OFF" at the top left when the camera can't be live.
+ */
 @Composable
 private fun CameraTile(
     api: ProtectApiClient,
@@ -367,25 +369,24 @@ private fun CameraTile(
     live: Boolean,
     snapshotSeconds: Int,
     useRtsps: Boolean,
-    compact: Boolean,
+    wallBar: Boolean,
+    snapshotWord: Boolean,
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.04f else 1f, label = "tileScale")
-    val shape = RoundedCornerShape(12.dp)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
             .focusRequester(focusRequester)
             .onFocusChanged { if (it.isFocused) onFocused() }
-            .clip(shape)
-            .background(Color.Black)
+            .tvFocus(focused, FocusScale.TILE)
+            .clip(Tv.PanelShape)
+            .background(Tv.Tile)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
         // Null if no light stream is on, or the console's stream address failed validation.
@@ -410,73 +411,32 @@ private fun CameraTile(
             )
         }
 
-        // Top-left badges: "LIVE" for live video, otherwise the time of the last snapshot,
-        // plus "RTSP OFF" when the camera has no stream switched on in Protect.
-        Row(
-            modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (isLive) {
-                TileBadge("LIVE", TvColors.Live)
-            } else {
-                if (camera.rtspOff) TileBadge("RTSP OFF", TvColors.Warning, textColor = Color.Black)
-                // On a narrow tile the two badges don't fit side by side with "AM"/"PM": drop the marker.
-                val formatter = timeFormatter(short = compact && camera.rtspOff)
-                snapshotTime?.let { TileBadge(it.format(formatter), Color.Black.copy(alpha = 0.6f)) }
-            }
+        if (!isLive && camera.rtspOff) {
+            StatusPill("RTSP OFF", PillStyle.WARNING, Modifier.align(Alignment.TopStart).padding(Tv.Space3))
         }
 
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                // 72 px in the Cameras section, 64 px on the Wall's smaller tiles.
+                .height(if (wallBar) 32.dp else 36.dp)
+                .background(Tv.Scrim)
+                .padding(horizontal = if (wallBar) Tv.Space3 else 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                camera.name,
-                color = Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            TvText(camera.name, if (wallBar) Tv.Row else Tv.CameraName, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(Tv.Space2))
+            if (isLive) {
+                StatusPill("LIVE", PillStyle.LIVE)
+            } else {
+                // The time the picture on screen was taken; on a narrow tile, without the word.
+                val time = snapshotTime?.format(timeFormatter())
+                if (time != null) {
+                    TvText(if (snapshotWord) "Snapshot $time" else time, if (wallBar) Tv.CaptionStrong else Tv.SmallStrong, color = Tv.TextSoft)
+                }
+            }
         }
-
-        // Focus ring drawn on top of the video.
-        Box(
-            Modifier.fillMaxSize().border(
-                width = if (focused) 4.dp else 2.dp,
-                color = if (focused) TvColors.Accent else Color.White.copy(alpha = 0.10f),
-                shape = shape,
-            )
-        )
-    }
-}
-
-@Composable
-private fun TileBadge(text: String, color: Color, modifier: Modifier = Modifier, textColor: Color = Color.White) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(color)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
-    ) {
-        // Never wraps: a two-line badge would cover a small tile's picture.
-        Text(
-            text, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
-            maxLines = 1, softWrap = false,
-        )
-    }
-}
-
-/** The device's 12- or 24-hour time format; [short] leaves the AM/PM marker off. */
-@Composable
-internal fun timeFormatter(short: Boolean = false): DateTimeFormatter {
-    val context = LocalContext.current
-    return remember(short) {
-        DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else if (short) "h:mm" else "h:mm a")
     }
 }
 
@@ -492,6 +452,7 @@ internal fun SnapshotImage(
     onUpdated: () -> Unit,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    background: Color = Tv.Tile,
 ) {
     val currentOnUpdated by rememberUpdatedState(onUpdated)
     var image by remember(cameraId) { mutableStateOf<ImageBitmap?>(null) }
@@ -538,7 +499,7 @@ internal fun SnapshotImage(
         }
     }
 
-    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+    Box(modifier.background(background), contentAlignment = Alignment.Center) {
         val current = image
         when {
             current != null -> Image(
@@ -547,8 +508,9 @@ internal fun SnapshotImage(
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
             )
-            failed -> Text("No image", color = TvColors.TextDim, fontSize = 16.sp)
-            else -> CircularProgressIndicator(color = TvColors.Accent, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+            // Still words while the first picture is on its way: no spinner.
+            failed -> TvText("No image", Tv.Caption, color = Tv.TextMuted)
+            else -> TvText("Loading image", Tv.Caption, color = Tv.TextMuted)
         }
     }
 }
