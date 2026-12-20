@@ -3,7 +3,6 @@ package io.github.jezdd.protecttv
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.text.format.DateFormat
-import android.util.Log
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -32,13 +31,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,271 +71,293 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
+/** The camera list, loaded once above the sections so switching tabs doesn't fetch it again. */
+@Stable
+class CameraListState(val api: ProtectApiClient) {
+    var cameras by mutableStateOf<List<ProtectCamera>>(emptyList())
+        internal set
+    var loading by mutableStateOf(true)
+        internal set
+
+    /** A fixed sentence from [SafeErrors], never raw exception text. */
+    var error by mutableStateOf<String?>(null)
+        internal set
+
+    /** Set when loading failed because the console's certificate no longer matches the pinned one. */
+    var certificateChange by mutableStateOf<ConsoleCertificateChangedException?>(null)
+        internal set
+    var consoleInfo by mutableStateOf<ConsoleInfo?>(null)
+        internal set
+}
+
+/** Loads the cameras for this console; loads again whenever [reloadKey] changes. */
 @Composable
-fun DashboardScreen(settings: AppSettings, onOpenSettings: () -> Unit) {
-    val api = remember(settings) { ProtectApiClient(settings.host, settings.apiKey) }
-    var cameras by remember { mutableStateOf<List<ProtectCamera>>(emptyList()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var fullScreenIndex by remember { mutableStateOf<Int?>(null) }
-    var lastFocused by remember { mutableIntStateOf(0) }
-    val gridState = rememberLazyGridState()
-    var consoleInfo by remember(api) { mutableStateOf<ConsoleInfo?>(null) }
-    val serverName = consoleInfo?.name
-    var consoleStats by remember(api) { mutableStateOf<ConsoleStats?>(null) }
-    var consoleBusy by remember(api) { mutableStateOf(false) }
+fun rememberCameraListState(host: String, apiKey: String, reloadKey: Int): CameraListState {
+    val state = remember(host, apiKey) { CameraListState(ProtectApiClient(host, apiKey)) }
+    LaunchedEffect(state, reloadKey) {
+        state.loading = true
+        state.error = null
+        state.certificateChange = null
+        try {
+            // The console's name is a nice-to-have: never let it block or fail the camera list.
+            state.api.fetchConsoleInfo()?.let { state.consoleInfo = it }
+            state.cameras = state.api.fetchCameras()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Always one of the app's own fixed sentences, never the raw error text.
+            state.error = SafeErrors.userText(e)
+            state.certificateChange = findCertificateChange(e)
+            ConsoleHttp.logFailure("Couldn't load cameras", e)
+        }
+        state.loading = false
+    }
+    return state
+}
+
+/** Where a camera grid was left: kept above the sections so focus and scroll survive tab switches. */
+@Stable
+class CameraGridUi {
+    var lastFocused by mutableIntStateOf(0)
+    val gridState = LazyGridState()
+}
+
+/**
+ * The Cameras section: a header line (console name, camera count, console load, advice) with a
+ * Refresh button, above the camera grid.
+ */
+@Composable
+fun CamerasScreen(
+    state: CameraListState,
+    settings: AppSettings,
+    network: NetworkState,
+    ui: CameraGridUi,
+    focus: ContentFocus,
+    onOpenCamera: (Int) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onReviewCertificate: (ConsoleCertificateChangedException) -> Unit,
+) {
+    val cameras = state.cameras
+    val loading = state.loading
+    val error = state.error
     val context = LocalContext.current
     val appVersion = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
     }
+    val consoleDevice = network.snapshot?.console?.takeIf { settings.showNetwork && network.status is NetworkStatus.Ok }
+    val consoleStats = consoleDevice?.stats
+    val consoleBusy = network.issues.any { it.kind == IssueKind.CPU_HIGH && it.deviceId != null && it.deviceId == consoleDevice?.id }
 
-    LaunchedEffect(api, reloadKey) {
-        loading = true
-        error = null
-        try {
-            // The console's name is a nice-to-have: never let it block or fail the camera list.
-            api.fetchConsoleInfo()?.let { consoleInfo = it }
-            cameras = api.fetchCameras()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = e.message ?: "Couldn't connect to UniFi Protect."
-        }
-        loading = false
-    }
-
-    val index = fullScreenIndex
-    if (index != null && cameras.isNotEmpty()) {
-        FullScreenViewer(
-            api = api,
-            cameras = cameras,
-            startIndex = index,
-            useRtsps = settings.useRtsps,
-            audioEnabled = settings.audio,
-            snapshotSeconds = settings.snapshotSeconds,
-            onExit = { last ->
-                lastFocused = last
-                fullScreenIndex = null
-            },
-        )
-        return
-    }
-
-    // Console CPU / memory / uptime, read every 30 s while the grid is on screen (this effect is
-    // left behind when full screen opens, which stops it). Read-only GETs to the Network API.
-    if (settings.showConsoleStatus && !loading && error == null) {
-        LaunchedEffect(api, consoleInfo?.mac) {
-            var ref: NetworkDeviceRef? = null
-            var lastOk = System.currentTimeMillis()
-            var highCpuReadings = 0
-            while (isActive) {
-                try {
-                    val found = ref ?: api.findConsoleInNetwork(consoleInfo?.mac)
-                    if (found == null) {
-                        Log.i("ProtectTV", "Console not found in the Network API; status hidden")
-                        consoleStats = null
-                        return@LaunchedEffect
-                    }
-                    ref = found
-                    val stats = api.fetchConsoleStats(found)
-                    consoleStats = stats
-                    lastOk = System.currentTimeMillis()
-                    highCpuReadings = if ((stats.cpuPct ?: 0.0) >= CPU_BUSY_PCT) highCpuReadings + 1 else 0
-                    consoleBusy = highCpuReadings >= 2
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: NetworkApiUnavailable) {
-                    Log.i("ProtectTV", "No Network API access (${e.message}); console status hidden")
-                    consoleStats = null
-                    consoleBusy = false
-                    return@LaunchedEffect
-                } catch (e: Exception) {
-                    Log.w("ProtectTV", "Console status read failed: ${e.message}")
-                    // Keep the last reading for a while; hide it if the console stays unreachable.
-                    if (System.currentTimeMillis() - lastOk > STATUS_STALE_MS) {
-                        consoleStats = null
-                        consoleBusy = false
-                    }
-                }
-                delay(STATUS_REFRESH_MS)
-            }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(TvColors.Background)
-            .padding(horizontal = 40.dp, vertical = 28.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Row {
-                    Text(
-                        "Protect TV",
-                        color = Color.White,
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.alignByBaseline(),
-                    )
-                    if (appVersion != null) {
-                        Text(
-                            "v$appVersion",
-                            color = TvColors.TextDim,
-                            fontSize = 15.sp,
-                            modifier = Modifier.alignByBaseline().padding(start = 10.dp),
-                        )
-                    }
-                }
-                // e.g. "Home NVR · 3 cameras · 192.168.1.1"
+                // e.g. "Home NVR · 3 cameras · 192.168.1.1 · v1.3.1"
                 val cameraCount = if (loading) null else "${cameras.size} camera${if (cameras.size == 1) "" else "s"}"
-                val subtitle = listOfNotNull(serverName, cameraCount, api.host).joinToString("  ·  ")
-                Text(subtitle, color = TvColors.TextDim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val stats = if (settings.showConsoleStatus) consoleStats else null
+                val subtitle = listOfNotNull(state.consoleInfo?.name, cameraCount, state.api.host.ifEmpty { null }, appVersion?.let { "v$it" })
+                    .joinToString("  ·  ")
+                Text(subtitle, color = TvColors.TextDim, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val stats = consoleStats
                 if (stats != null) Text(
                     buildAnnotatedString {
                         append("Console")
                         stats.cpuPct?.let {
                             append("  ·  ")
                             withStyle(SpanStyle(color = if (consoleBusy) TvColors.Warning else TvColors.TextDim)) {
-                                append("CPU ${it.roundToInt()}%")
+                                append(if (consoleBusy) "CPU ${it.roundToInt()}% (busy)" else "CPU ${it.roundToInt()}%")
                             }
                         }
                         stats.memPct?.let {
+                            val high = it >= HealthRules.MEMORY_HIGH_PCT
                             append("  ·  ")
-                            withStyle(SpanStyle(color = if (it >= MEM_HIGH_PCT) TvColors.Warning else TvColors.TextDim)) {
-                                append("Mem ${it.roundToInt()}%")
+                            withStyle(SpanStyle(color = if (high) TvColors.Warning else TvColors.TextDim)) {
+                                append(if (high) "Mem ${it.roundToInt()}% (high)" else "Mem ${it.roundToInt()}%")
                             }
                         }
                         stats.uptimeSec?.let { append("  ·  Up ${formatUptime(it)}") }
                     },
                     color = TvColors.TextDim,
-                    fontSize = 14.sp,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 if (!loading && error == null) {
                     // Protect TV never changes Protect settings, so tell the user what to switch on themselves.
                     val liveGridActive = settings.liveGrid && cameras.size <= AppSettings.MAX_LIVE_GRID_CAMERAS
                     val offCount = cameras.count { it.rtspOff }
                     val highOnlyCount = if (liveGridActive) cameras.count { it.highOnly } else 0
-                    val busyCpu = consoleStats?.cpuPct?.takeIf { settings.showConsoleStatus && consoleBusy }
+                    val busyCpu = consoleStats?.cpuPct?.takeIf { consoleBusy }
                     val hints = listOfNotNull(
                         busyCpu?.let { "Console busy (CPU ${it.roundToInt()}%) – live video may stutter" },
                         if (offCount > 0) "${cameraWord(offCount)} RTSP off – turn it on in UniFi Protect for live video" else null,
                         if (highOnlyCount > 0) "${cameraWord(highOnlyCount)} only High quality on – turn on Medium in Protect for live video in the grid" else null,
                     )
-                    hints.forEach { Text(it, color = TvColors.Warning, fontSize = 14.sp) }
+                    hints.forEach { Text(it, color = TvColors.Warning, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
             Spacer(Modifier.width(24.dp))
-            Clock()
-            Spacer(Modifier.width(28.dp))
-            TvButton("Refresh", onClick = { reloadKey++ })
-            Spacer(Modifier.width(12.dp))
-            TvButton("Settings", onClick = onOpenSettings)
+            // Kept clear of the focus scale so the enlarged button stays inside the safe margin.
+            TvButton("Refresh", onClick = onRefresh, modifier = Modifier.padding(end = 4.dp))
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(10.dp))
+        CameraArea(
+            state = state,
+            settings = settings,
+            ui = ui,
+            focus = focus,
+            onOpenCamera = onOpenCamera,
+            onRetry = onRefresh,
+            onOpenSettings = onOpenSettings,
+            onReviewCertificate = onReviewCertificate,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+        )
+    }
+}
 
+/**
+ * The camera grid with its loading, error and empty states. Used by the Cameras section and,
+ * at two-thirds width, by the Wall. OK on a tile calls [onOpenCamera] with the camera's index.
+ */
+@Composable
+fun CameraArea(
+    state: CameraListState,
+    settings: AppSettings,
+    ui: CameraGridUi,
+    focus: ContentFocus,
+    onOpenCamera: (Int) -> Unit,
+    onRetry: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onReviewCertificate: (ConsoleCertificateChangedException) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cameras = state.cameras
+    // A certificate mismatch met after the list was loaded (by a snapshot, or by an encrypted
+    // live tile) never reaches the list's own error state, so it is picked up here: the grid is
+    // replaced by the same panel, which also stops every tile from retrying the refused handshake.
+    val certificateAlert by ConsoleHttp.certificateAlert.collectAsState()
+    val liveChange = consoleCertificateChange(certificateAlert, state.api.host, includeStream = settings.useRtsps)
+    val error = state.error ?: liveChange?.let { SafeErrors.CERT_CHANGED }
+    val retry: () -> Unit = {
+        // Drop the alert so the grid's connections are really tried again; a mismatch that is
+        // still there raises it again at once.
+        liveChange?.let { ConsoleHttp.dismissAlert(it) }
+        onRetry()
+    }
+    // Unattended wall: look again by itself once a minute, in case the pinned certificate is back
+    // (the mismatch may have been another device answering briefly at the console's address).
+    val listChange = state.certificateChange
+    val currentOnRetry by rememberUpdatedState(onRetry)
+    if (!state.loading && listChange != null) {
+        // The list itself failed to load: load it again.
+        LaunchedEffect(listChange) {
+            delay(CERTIFICATE_RECHECK_MS * 2)
+            ConsoleHttp.dismissAlert(listChange)
+            currentOnRetry()
+        }
+    } else if (!state.loading && state.error == null && liveChange != null) {
+        // The list is fine; bring the tiles back. A mismatch that is still there raises the alert again.
+        LaunchedEffect(liveChange) {
+            delay(CERTIFICATE_RECHECK_MS * 2)
+            ConsoleHttp.dismissAlert(liveChange)
+        }
+    }
+    Box(modifier) {
         when {
-            loading -> CenterMessage {
-                CircularProgressIndicator(color = TvColors.Accent)
-                Spacer(Modifier.height(16.dp))
-                Text("Connecting to ${api.host}…", color = TvColors.TextDim, fontSize = 16.sp)
-            }
+            state.loading -> MessagePanel(title = "Connecting to ${state.api.host.ifEmpty { "the console" }}…")
 
-            error != null -> CenterMessage {
-                Text("Couldn't load cameras", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
-                Text(error.orEmpty(), color = TvColors.Error, fontSize = 16.sp)
-                Spacer(Modifier.height(24.dp))
-                val retry = remember { FocusRequester() }
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    TvButton("Try again", primary = true, onClick = { reloadKey++ }, focusRequester = retry)
-                    TvButton("Change IP / API key", onClick = onOpenSettings)
-                }
-                LaunchedEffect(Unit) { runCatching { retry.requestFocus() } }
-            }
-
-            cameras.isEmpty() -> CenterMessage {
-                Text("No connected cameras found", color = Color.White, fontSize = 22.sp)
-                Spacer(Modifier.height(8.dp))
-                Text("Cameras that are offline or still adopting are hidden.", color = TvColors.TextDim, fontSize = 16.sp)
-            }
-
-            else -> {
-                val columns = if (cameras.size <= 4) 2 else 3
-                val requesters = remember(cameras) { List(cameras.size) { FocusRequester() } }
-                LaunchedEffect(requesters) {
-                    val target = lastFocused.coerceIn(0, cameras.lastIndex)
-                    gridState.scrollToItem(target)
-                    delay(100)
-                    runCatching { requesters[target].requestFocus() }
-                }
-                BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                // Size tiles so every row fits on screen (up to 3 rows; more than that scrolls).
-                val spacing = 16.dp
-                val pad = 8.dp
-                val rows = ((cameras.size + columns - 1) / columns).coerceIn(1, 3)
-                val tileHeight = (maxHeight - pad * 2 - spacing * (rows - 1)) / rows
-                val gridWidth = minOf(
-                    maxWidth,
-                    tileHeight * (16f / 9f) * columns + spacing * (columns - 1) + pad * 2,
-                )
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    state = gridState,
-                    horizontalArrangement = Arrangement.spacedBy(spacing),
-                    verticalArrangement = Arrangement.spacedBy(spacing),
-                    contentPadding = PaddingValues(pad),
-                    modifier = Modifier.width(gridWidth).fillMaxHeight(),
+            error != null -> {
+                val change = state.certificateChange ?: liveChange
+                val first = remember { FocusRequester() }
+                ContentEntry(focus, "camera-error") { first.requestFocus() }
+                MessagePanel(
+                    title = if (change != null) "Console identity changed" else "Couldn't load cameras",
+                    body = error,
+                    bodyColor = TvColors.Error,
+                    detail = if (change != null) "Cameras stay paused until you review the new certificate." else null,
                 ) {
-                    items(cameras.size, key = { cameras[it].id }) { i ->
-                        CameraTile(
-                            api = api,
-                            camera = cameras[i],
-                            cameraCount = cameras.size,
-                            // Live tiles only for small setups; bigger grids always use snapshots.
-                            live = settings.liveGrid && cameras.size <= AppSettings.MAX_LIVE_GRID_CAMERAS,
-                            snapshotSeconds = settings.snapshotSeconds,
-                            useRtsps = settings.useRtsps,
-                            focusRequester = requesters[i],
-                            onFocused = { lastFocused = i },
-                            onClick = { fullScreenIndex = i },
-                        )
+                    if (change != null) {
+                        // The pinned certificate no longer matches. Only the user can decide to accept the new one.
+                        TvButton("Review certificate", primary = true, onClick = { onReviewCertificate(change) }, focusRequester = first)
+                        TvButton("Try again", onClick = retry)
+                    } else {
+                        TvButton("Try again", primary = true, onClick = onRetry, focusRequester = first)
                     }
-                }
+                    TvButton("Open Settings", onClick = onOpenSettings)
                 }
             }
+
+            cameras.isEmpty() -> MessagePanel(
+                title = "No connected cameras found",
+                body = "Cameras that are offline or still adopting are hidden.",
+            )
+
+            else -> CameraGrid(
+                api = state.api,
+                cameras = cameras,
+                settings = settings,
+                ui = ui,
+                focus = focus,
+                onOpenCamera = onOpenCamera,
+            )
         }
     }
 }
 
-private const val CPU_BUSY_PCT = 85.0          // two readings in a row (~1 min) at or above this -> "busy"
-private const val MEM_HIGH_PCT = 90.0
-private const val STATUS_REFRESH_MS = 30_000L
-private const val STATUS_STALE_MS = 120_000L   // hide the status if no reading for this long
-
-/** "2d 13h", "5h 12m" or "7m". */
-private fun formatUptime(seconds: Long): String {
-    val days = seconds / 86_400
-    val hours = (seconds % 86_400) / 3_600
-    val minutes = (seconds % 3_600) / 60
-    return when {
-        days > 0 -> "${days}d ${hours}h"
-        hours > 0 -> "${hours}h ${minutes}m"
-        else -> "${minutes}m"
+/** The grid itself: live tiles for up to [AppSettings.MAX_LIVE_GRID_CAMERAS] cameras, snapshots otherwise. */
+@Composable
+fun CameraGrid(
+    api: ProtectApiClient,
+    cameras: List<ProtectCamera>,
+    settings: AppSettings,
+    ui: CameraGridUi,
+    focus: ContentFocus,
+    onOpenCamera: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val requesters = remember(cameras) { List(cameras.size) { FocusRequester() } }
+    // Bring the tile that had focus last back on screen (after full screen, or a tab switch).
+    LaunchedEffect(requesters) { ui.gridState.scrollToItem(ui.lastFocused.coerceIn(0, cameras.lastIndex)) }
+    ContentEntry(focus, requesters) { requesters[ui.lastFocused.coerceIn(0, cameras.lastIndex)].requestFocus() }
+    BoxWithConstraints(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        // Size tiles so every row fits on screen (up to 3 rows; more than that scrolls), with the
+        // column count that gives the largest tiles in this area: the Wall's camera area is much
+        // narrower than the Cameras section's, and one camera gets the whole area.
+        val spacing = 16.dp
+        val pad = 8.dp
+        val columns = cameraGridColumns(cameras.size, maxWidth.value, maxHeight.value, spacing.value, pad.value)
+        val tileWidth = cameraTileWidthDp(cameras.size, columns, maxWidth.value, maxHeight.value, spacing.value, pad.value).dp
+        val gridWidth = minOf(maxWidth, tileWidth * columns + spacing * (columns - 1) + pad * 2)
+        // Too narrow for "RTSP OFF" next to a 12-hour time.
+        val compactTiles = tileWidth < 210.dp
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            state = ui.gridState,
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            verticalArrangement = Arrangement.spacedBy(spacing),
+            contentPadding = PaddingValues(pad),
+            modifier = Modifier.width(gridWidth).fillMaxHeight(),
+        ) {
+            items(cameras.size, key = { cameras[it].id }) { i ->
+                CameraTile(
+                    api = api,
+                    camera = cameras[i],
+                    cameraCount = cameras.size,
+                    // Live tiles only for small setups; bigger grids always use snapshots.
+                    live = settings.liveGrid && cameras.size <= AppSettings.MAX_LIVE_GRID_CAMERAS,
+                    snapshotSeconds = settings.snapshotSeconds,
+                    useRtsps = settings.useRtsps,
+                    compact = compactTiles,
+                    focusRequester = requesters[i],
+                    onFocused = { ui.lastFocused = i },
+                    onClick = { onOpenCamera(i) },
+                )
+            }
+        }
     }
 }
 
 /** "1 camera has" / "2 cameras have". */
 private fun cameraWord(count: Int) = if (count == 1) "1 camera has" else "$count cameras have"
-
-@Composable
-private fun CenterMessage(content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
-    }
-}
 
 @Composable
 private fun CameraTile(
@@ -344,6 +367,7 @@ private fun CameraTile(
     live: Boolean,
     snapshotSeconds: Int,
     useRtsps: Boolean,
+    compact: Boolean,
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onClick: () -> Unit,
@@ -364,12 +388,13 @@ private fun CameraTile(
             .background(Color.Black)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
-        val stream = camera.gridStream(cameraCount)
+        // Null if no light stream is on, or the console's stream address failed validation.
+        val stream = camera.gridStream(cameraCount)?.let { api.playableUrl(it, useRtsps) }
         val isLive = live && stream != null
         var snapshotTime by remember(camera.id) { mutableStateOf<LocalTime?>(null) }
         if (isLive) {
             RtspVideoPlayer(
-                url = api.playableUrl(stream, useRtsps),
+                url = stream,
                 muted = true,
                 fill = true,
                 textureView = true,
@@ -395,7 +420,9 @@ private fun CameraTile(
                 TileBadge("LIVE", TvColors.Live)
             } else {
                 if (camera.rtspOff) TileBadge("RTSP OFF", TvColors.Warning, textColor = Color.Black)
-                snapshotTime?.let { TileBadge(it.format(timeFormatter()), Color.Black.copy(alpha = 0.6f)) }
+                // On a narrow tile the two badges don't fit side by side with "AM"/"PM": drop the marker.
+                val formatter = timeFormatter(short = compact && camera.rtspOff)
+                snapshotTime?.let { TileBadge(it.format(formatter), Color.Black.copy(alpha = 0.6f)) }
             }
         }
 
@@ -410,7 +437,7 @@ private fun CameraTile(
             Text(
                 camera.name,
                 color = Color.White,
-                fontSize = 15.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -420,8 +447,8 @@ private fun CameraTile(
         // Focus ring drawn on top of the video.
         Box(
             Modifier.fillMaxSize().border(
-                width = if (focused) 3.dp else 1.dp,
-                color = if (focused) TvColors.Accent else Color.White.copy(alpha = 0.08f),
+                width = if (focused) 4.dp else 2.dp,
+                color = if (focused) TvColors.Accent else Color.White.copy(alpha = 0.10f),
                 shape = shape,
             )
         )
@@ -436,15 +463,20 @@ private fun TileBadge(text: String, color: Color, modifier: Modifier = Modifier,
             .background(color)
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
-        Text(text, color = textColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+        // Never wraps: a two-line badge would cover a small tile's picture.
+        Text(
+            text, color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
+            maxLines = 1, softWrap = false,
+        )
     }
 }
 
+/** The device's 12- or 24-hour time format; [short] leaves the AM/PM marker off. */
 @Composable
-internal fun timeFormatter(): DateTimeFormatter {
+internal fun timeFormatter(short: Boolean = false): DateTimeFormatter {
     val context = LocalContext.current
-    return remember {
-        DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else "h:mm a")
+    return remember(short) {
+        DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "HH:mm" else if (short) "h:mm" else "h:mm a")
     }
 }
 
@@ -465,12 +497,32 @@ internal fun SnapshotImage(
     var image by remember(cameraId) { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember(cameraId) { mutableStateOf(false) }
 
-    LaunchedEffect(api, cameraId, refreshSeconds) {
+    // A certificate mismatch on the console's web port pauses the refresh: repeating a refused
+    // handshake every few seconds helps nobody. Whoever shows this picture explains why.
+    val certificateAlert by ConsoleHttp.certificateAlert.collectAsState()
+    val blockedBy = consoleCertificateChange(certificateAlert, api.host, includeStream = false)
+
+    LaunchedEffect(api, cameraId, refreshSeconds, blockedBy) {
+        if (blockedBy != null) {
+            // Look once more after a while, in case the pinned certificate is back. Dropping the
+            // alert restarts this effect; a mismatch that is still there raises it again.
+            delay(CERTIFICATE_RECHECK_MS)
+            ConsoleHttp.dismissAlert(blockedBy)
+            return@LaunchedEffect
+        }
         val intervalMs = refreshSeconds * 1_000L
         while (isActive) {
             val startedAt = System.currentTimeMillis()
-            val bitmap = withContext(Dispatchers.IO) {
-                api.fetchSnapshot(cameraId)?.let { decodeScaled(it, targetWidth = 960) }
+            val bitmap = try {
+                withContext(Dispatchers.IO) {
+                    api.fetchSnapshot(cameraId)?.let { decodeScaled(it, targetWidth = 960) }
+                }
+            } catch (e: ConsoleCertificateChangedException) {
+                // Not "no image": the console's identity is in question. The alert this raised
+                // restarts the effect in its paused branch; should the alert already be gone
+                // again, wait just as long before the next attempt.
+                delay(CERTIFICATE_RECHECK_MS)
+                continue
             }
             if (bitmap != null) {
                 image = bitmap.asImageBitmap()
@@ -495,7 +547,7 @@ internal fun SnapshotImage(
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize(),
             )
-            failed -> Text("No image", color = TvColors.TextDim, fontSize = 14.sp)
+            failed -> Text("No image", color = TvColors.TextDim, fontSize = 16.sp)
             else -> CircularProgressIndicator(color = TvColors.Accent, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
         }
     }

@@ -65,6 +65,11 @@ android {
     buildFeatures {
         compose = true
     }
+
+    testOptions {
+        // Unit tests run on the JVM; android.util.Log and friends become no-ops there.
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -86,4 +91,8 @@ dependencies {
     // Annotations used by the bundled Media3 RTSP sources (compile-time only).
     compileOnly("org.checkerframework:checker-qual:3.42.0")
     compileOnly("com.google.errorprone:error_prone_annotations:2.26.1")
+
+    // JVM unit tests. org.json supplies a real implementation of the classes android.jar only stubs.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

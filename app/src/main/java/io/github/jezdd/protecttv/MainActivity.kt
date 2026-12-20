@@ -4,8 +4,6 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -25,6 +23,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // A camera wall shouldn't let the TV fall asleep.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Certificate pins are persisted, so the console is recognised across restarts.
+        ConsoleHttp.init(applicationContext)
         val store = SettingsStore(this)
 
         setContent {
@@ -36,22 +36,20 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 var settings by remember { mutableStateOf(store.load()) }
-                var editing by remember { mutableStateOf(!settings.isConfigured) }
+                val save: (AppSettings) -> Unit = {
+                    store.save(it)
+                    settings = it
+                }
 
                 Surface(modifier = Modifier.fillMaxSize(), color = TvColors.Background) {
-                    when {
-                        editing -> SettingsScreen(
-                            initial = settings,
-                            canCancel = settings.isConfigured,
-                            onSave = {
-                                store.save(it)
-                                settings = it
-                                editing = false
-                            },
-                            onCancel = { editing = false },
-                        )
-                        !inForeground -> Box(Modifier.fillMaxSize().background(TvColors.Background))
-                        else -> DashboardScreen(settings = settings, onOpenSettings = { editing = true })
+                    if (!settings.isConfigured) {
+                        // First-time setup: the only screen without the tab bar.
+                        SettingsScreen(initial = settings, canCancel = false, onSave = save, onCancel = {})
+                    } else {
+                        // Tabs, sections and the shared camera list / network monitor. It stays
+                        // composed in the background so nothing is refetched on return, but
+                        // shows, plays and polls nothing while inForeground is false.
+                        AppRoot(settings = settings, inForeground = inForeground, onSaveSettings = save)
                     }
                 }
             }
