@@ -103,10 +103,14 @@ fun ContentEntry(focus: ContentFocus, key: Any?, autoFocus: () -> Boolean = { tr
         focus.enter = action
         onDispose { if (focus.enter === action) focus.enter = null }
     }
+    // Read while composing, before the previous screen's items are removed. When the focused item
+    // disappears (a list row replaced by its detail screen), focus falls back to the tab bar for a
+    // moment; checking only after that would wrongly leave the new screen without focus.
+    val userWasOnTabs = remember(focus, key) { focus.tabsFocused }
     LaunchedEffect(focus, key) {
         // Give lazy lists a moment to compose the item that will take focus.
         delay(100)
-        if (!focus.tabsFocused && autoFocus()) runCatching { current() }
+        if (!userWasOnTabs && autoFocus()) runCatching { current() }
     }
 }
 

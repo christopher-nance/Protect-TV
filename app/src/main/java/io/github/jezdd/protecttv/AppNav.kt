@@ -27,7 +27,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -306,6 +309,7 @@ fun AppRoot(settings: AppSettings, inForeground: Boolean, onSaveSettings: (AppSe
  *
  * @param dimTabs the tabs that aren't current go grey: the Wall after 30 s without a key press.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AppHeader(
     consoleName: String?,
@@ -317,7 +321,6 @@ fun AppHeader(
     selectedTab: FocusRequester? = null,
     onSelect: (Section) -> Unit = {},
 ) {
-    val scope = rememberCoroutineScope()
     if (focus != null) DisposableEffect(focus) { onDispose { focus.tabsFocused = false } }
     HeaderLayout(
         Modifier.fillMaxWidth().height(Tv.HeaderHeight),
@@ -333,14 +336,12 @@ fun AppHeader(
         tabs = {
             Row(
                 modifier = if (focus == null) Modifier else Modifier
-                    .onFocusChanged { state ->
-                        val has = state.hasFocus
-                        if (has && !focus.tabsFocused && selectedTab != null) {
-                            // Arrived from outside the bar: hand focus to the current section's tab.
-                            scope.launch { runCatching { selectedTab.requestFocus() } }
-                        }
-                        focus.tabsFocused = has
-                    }
+                    // Arriving from outside the bar lands on the current section's tab. Done with the
+                    // focus group's own entry rule, not by watching focus changes: moving between two
+                    // tabs briefly reports "no focus", which used to bounce focus back to the current tab.
+                    .focusProperties { if (selectedTab != null) enter = { selectedTab } }
+                    .focusGroup()
+                    .onFocusChanged { state -> focus.tabsFocused = state.hasFocus }
                     .onKeyEvent { event ->
                         // Down goes to the item the section had focused last, not merely the nearest one.
                         event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown && focus.enterContent()
