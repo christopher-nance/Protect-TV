@@ -103,7 +103,7 @@ class ConsoleHttpTest {
     @Test
     fun safePathIds() {
         assertTrue(ConsoleInput.isSafePathId("0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9"))
-        assertTrue(ConsoleInput.isSafePathId("66d025b301ebc903e80003ea"))
+        assertTrue(ConsoleInput.isSafePathId("0123456789abcdef01234567"))
         for (bad in listOf(null, "", "../x", "a/b", "a?b", "a b", "a%2f", "a#b", "x".repeat(65))) {
             assertFalse(ConsoleInput.isSafePathId(bad))
         }
