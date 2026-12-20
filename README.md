@@ -5,8 +5,13 @@
 Watch your **UniFi Protect** cameras on your TV. Protect TV is a free, stand-alone app for
 **Amazon Fire TV / FireStick**, **Android TV** and **Google TV**.
 
-It talks directly to your UniFi console on your home network using the official Protect
-Integration API. There's no cloud account, no extra server, and nothing to install on the console.
+> **This is a fork** of [jezdd/Protect-TV](https://github.com/jezdd/Protect-TV) that adds read-only
+> **network monitoring** from the UniFi Network API and tightens security (see *How it works*).
+> It is signed with a different key from the original, so it can't be installed over the original app:
+> uninstall that first.
+
+It talks directly to your UniFi console on your home network using the official Protect and Network
+Integration APIs. There's no cloud account, no extra server, and nothing to install on the console.
 
 **Read-only.** Protect TV only reads from your console. It never changes any Protect setting, and
 it never creates, changes or removes RTSP streams, so links used by your other apps stay exactly as they are.
@@ -25,11 +30,20 @@ it never creates, changes or removes RTSP streams, so links used by your other a
 - In full screen, use ◀ / ▶ to switch camera and Back to return to the grid
 - Keeps the TV awake while open, and stops all streams when you leave the app
 - Optional camera audio in full screen
-- Console status on the grid header: **CPU, memory and uptime**, updated every 30 seconds, with a warning if
-  the console is busy (CPU 85%+ for about a minute) or low on memory (90%+). Can be turned off in Settings.
+- **Network** section: whether every UniFi device is online, gateway throughput now with a 30-minute trend,
+  connected clients (wireless / wired), and a device table with CPU, memory, uptime and firmware
+- **Device detail**: a port map with link speed and PoE for switches and gateways, and channel, width and
+  transmit-retry rating per radio for access points
+- **Clients** section: every connected client, with sort, group and filter controls made for a remote
+- **Wall** section: cameras and a network status rail on one screen, for a TV left on all day
+- Points out things worth a look, worked out in the app: a device offline, a firmware update available, high CPU
+  or memory, a port linked far below its speed, limited PoE, high Wi-Fi retries
+- Network sections can be turned off in Settings, and are hidden if the API key has no UniFi Network access
 - Shows **RTSP OFF** on any camera without a stream switched on, and tells you how to turn it on in Protect
 
 ## Screenshots
+The screenshots below are from the original app; this fork's screens have a new look.
+
 **Camera grid.** All your cameras at a glance, with the console name and app version in the header.
 
 ![Camera grid](docs/screenshots/grid.jpg)
@@ -79,9 +93,19 @@ To update, install the newer APK over the old one. Your settings are kept.
 - The app only uses the streams you've already switched on. The grid uses Medium (or Low with more than 4 cameras)
   and shows snapshots if neither is on; full screen uses the best stream that's on.
 - It only ever sends read requests (GET) to the console.
-- Console status (CPU, memory, uptime) comes from the console's **UniFi Network** Integration API, read-only, using
-  the same API key. If your key or console has no Network API access, the status is simply not shown.
-- The console uses a self-signed certificate, so the app accepts it. It only ever connects to the address you enter.
+- Network monitoring comes from the console's **UniFi Network** Integration API, read-only, using the same API
+  key. Devices and their statistics are read every 30 seconds, clients every minute. If your key or console has
+  no Network API access, those sections explain what to enable and the cameras keep working.
+- The official Network API has no internet health (latency, speed tests), no per-client usage or signal, and no
+  alerts, so the app doesn't show them.
+- **The console's certificate is remembered the first time you connect.** UniFi consoles use a self-signed
+  certificate, so the app can't check it against a public authority; instead it saves the certificate's
+  fingerprint at setup and refuses to talk to anything presenting a different one. If the console's certificate
+  really does change, the app stops and asks before trusting the new one.
+- It only ever connects to the address you enter: redirects are not followed, and any request that isn't a GET
+  to that address is blocked inside the app.
+- The API key is stored in the app's private storage. Once saved it is never shown again (only its last four
+  characters), and changing the console address means typing the key again.
 
 ## Building from source
 Requirements: JDK 17, the Android SDK (platform 34), Gradle 8.7.
@@ -93,6 +117,11 @@ gradle assembleDebug
 The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. You can also open the folder in Android Studio.
 
 Every push to `main` builds a debug APK in GitHub Actions; download it from the run's **Artifacts** section.
+
+### Before pushing (maintainers)
+Run `git config core.hooksPath tools/hooks` once per clone. The pre-push hook then refuses any push whose commits
+contain a credential, a keystore or APK, or anything on your local denylist (`.git/secret-denylist`, one value
+per line, never committed): your real API keys, addresses and device names.
 
 ### Publishing a release (maintainers)
 Pushing a tag such as `v1.0.0` makes GitHub Actions build a **signed** APK and attach it to a new GitHub Release.
