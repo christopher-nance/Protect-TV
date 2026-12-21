@@ -89,7 +89,8 @@ To update, install the newer APK over the old one. Your settings are kept.
   and shows snapshots if neither is on; full screen uses the best stream that's on.
 - It only ever sends read requests (GET) to the console.
 - Network monitoring comes from the console's **UniFi Network** Integration API, read-only, using the same API
-  key. Devices and their statistics are read every 30 seconds, clients every minute. If your key or console has
+  key. Devices and their statistics are read about every 30 seconds and clients every minute; slower-changing
+  details (ports, radios, Wi-Fi networks) every 5 minutes. After a failed read it waits longer, up to 5 minutes. If your key or console has
   no Network API access, those sections explain what to enable and the cameras keep working.
 - The official Network API has no internet health (latency, speed tests), no per-client usage or signal, and no
   alerts, so the app doesn't show them.
@@ -117,6 +118,8 @@ Every push to `main` builds a debug APK in GitHub Actions; download it from the 
 Run `git config core.hooksPath tools/hooks` once per clone. The pre-push hook then refuses any push whose commits
 contain a credential, a keystore or APK, or anything on your local denylist (`.git/secret-denylist`, one value
 per line, never committed): your real API keys, addresses and device names.
+The hook is optional. If you enable it, create that file first: it refuses every push while the file is
+missing or empty.
 
 ### Publishing a release (maintainers)
 Pushing a tag such as `v1.0.0` makes GitHub Actions build a **signed** APK and attach it to a new GitHub Release.

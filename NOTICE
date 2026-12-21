@@ -26,3 +26,4 @@ The app's typeface is Inter by Rasmus Andersson, Copyright (c) 2016 The Inter Pr
 to app/src/main/res/font/inter_medium.ttf, inter_semibold.ttf, inter_bold.ttf and
 inter_extrabold.ttf. Inter is licensed under the SIL Open Font License, Version 1.1
 (https://openfontlicense.org).
+The full text of that licence, as shipped with Inter 4.1, is in LICENSES/OFL-Inter.txt.
