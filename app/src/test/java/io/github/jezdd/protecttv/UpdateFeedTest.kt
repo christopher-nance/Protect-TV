@@ -460,4 +460,26 @@ class UpdateFeedTest {
         assertTrue(s("hello").download(goodAsset, dest) {} is DownloadResult.Ok)
         assertTrue(dest.exists())
     }
+
+    @Test fun blockBoundedAgainstClockChanges() {
+        val max = UpdateLogic.MAX_RATE_LIMIT_WAIT_MS
+        assertTrue(UpdateLogic.isBlocked(1000, 1000 + 3_600_000))
+        assertTrue(UpdateLogic.isBlocked(1000, 1000 + max))
+        assertFalse(UpdateLogic.isBlocked(1000, 1000 + max + 1))
+        assertFalse(UpdateLogic.isBlocked(1000, 1000))
+        assertFalse(UpdateLogic.isBlocked(1000, 0))
+    }
+
+    @Test fun pickSignersPerApiLevel() {
+        val a = listOf(byteArrayOf(1)); val b = listOf(byteArrayOf(2))
+        // API 28: signingInfo null on the archive, legacy list present.
+        assertEquals(a, UpdateLogic.pickSigners(28, null, a))
+        assertEquals(a, UpdateLogic.pickSigners(28, b, a)) // legacy wins on 28 for both files
+        assertEquals(b, UpdateLogic.pickSigners(28, b, emptyList())) // fallback
+        assertEquals(b, UpdateLogic.pickSigners(29, b, a))
+        assertEquals(a, UpdateLogic.pickSigners(29, null, a))
+        assertEquals(a, UpdateLogic.pickSigners(26, null, a))
+        assertTrue(UpdateLogic.pickSigners(28, null, null).isEmpty())
+        assertTrue(UpdateLogic.pickSigners(34, emptyList(), emptyList()).isEmpty())
+    }
 }

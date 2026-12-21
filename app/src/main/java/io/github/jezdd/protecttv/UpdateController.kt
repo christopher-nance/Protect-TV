@@ -34,11 +34,11 @@ interface UpdatePlatform {
     /** What the package manager makes of [apk]; null if it isn't a readable app. */
     fun inspect(apk: File): ApkInfo?
 
-    /** Where a download is written, in the app's cache. */
+    /** Where a download is written, in the app's cache: a new, unique file on every call. */
     fun downloadFile(): File
 
-    /** Deletes every downloaded file. */
-    fun clearDownloads()
+    /** Deletes every downloaded file except [keep], the one the installer may still be reading. */
+    fun clearDownloads(keep: File? = null)
 
     /** True if this app may ask the system to install a file ("Install unknown apps"). */
     fun canRequestInstall(): Boolean
@@ -110,6 +110,9 @@ class UpdateController(
     private var job: Job? = null
     private var installerOpenedMs = 0L
 
+    /** The file last handed to the installer; never deleted or rewritten by this run. */
+    private var handedOver: File? = null
+
     /**
      * Anything left from an earlier run (an update that was installed, or one that was not) is
      * deleted off the caller's thread. Every check and install waits for it, so it can never
@@ -134,19 +137,19 @@ class UpdateController(
 
     /**
      * Call about once a minute while the app is on screen. When [autoCheck] is true and the daily
-     * check is due, it runs. Also removes a download whose installer was closed without installing.
+     * check is due, it runs. Also lets go of an installer screen that was left open for a while.
+     * The file itself is not deleted then: the installer may still read it. It goes at the next start.
      * With [autoCheck] false the app never contacts GitHub on its own.
      */
     @Synchronized
     fun tick(autoCheck: Boolean) {
         val s = _state.value
         if (s.phase == UpdatePhase.INSTALLER_OPEN && clock() - installerOpenedMs >= INSTALLER_GRACE_MS) {
-            runCatching { platform.clearDownloads() }
             _state.update { it.copy(phase = UpdatePhase.IDLE) }
         }
         val now = clock()
         if (autoCheck && _state.value.phase == UpdatePhase.IDLE && job?.isActive != true &&
-            UpdateLogic.dueForCheck(now, store.nextAutoMs) && now >= store.blockedUntilMs
+            UpdateLogic.dueForCheck(now, store.nextAutoMs) && !UpdateLogic.isBlocked(now, store.blockedUntilMs)
         ) {
             job = scope.launch { guarded { check() } }
         }
@@ -181,7 +184,7 @@ class UpdateController(
         } catch (e: Exception) {
             // Class name only: an exception message could quote an address.
             Log.w(TAG, "update: ${e.javaClass.simpleName}")
-            runCatching { platform.clearDownloads() }
+            runCatching { platform.clearDownloads(handedOver) }
             fail(UpdateFailure.NETWORK)
         }
     }
@@ -193,7 +196,7 @@ class UpdateController(
     /** Reads the latest release. Returns the offer, or null (with the state already saying why). */
     private suspend fun check(thenDownload: Boolean = false): UpdateOffer? {
         val now = clock()
-        if (store.blockedUntilMs > now) {
+        if (UpdateLogic.isBlocked(now, store.blockedUntilMs)) {
             // GitHub said to wait; asking again would only make it longer.
             fail(UpdateFailure.RATE_LIMITED)
             return null
@@ -232,7 +235,7 @@ class UpdateController(
         // Asked before the download, so 30 MB aren't fetched for nothing.
         if (!platform.canRequestInstall()) return fail(UpdateFailure.INSTALL_NOT_ALLOWED)
         val offer = check(thenDownload = true) ?: return
-        platform.clearDownloads()
+        platform.clearDownloads(handedOver)
         val dest = platform.downloadFile()
         var lastPct = 0
         val size = offer.asset.size
@@ -244,7 +247,7 @@ class UpdateController(
             }
         }
         if (result !is DownloadResult.Ok) {
-            platform.clearDownloads()
+            platform.clearDownloads(handedOver)
             return fail((result as DownloadResult.Failed).reason)
         }
         _state.update { it.copy(phase = UpdatePhase.VERIFYING, progressPct = null) }
@@ -262,14 +265,15 @@ class UpdateController(
             UpdateFailure.SIGNER_UNKNOWN
         }
         if (refusal != null) {
-            platform.clearDownloads()
+            platform.clearDownloads(handedOver)
             Log.w(TAG, "update refused: ${refusal.name}")
             return fail(refusal)
         }
         if (!platform.openInstaller(dest)) {
-            platform.clearDownloads()
+            platform.clearDownloads(handedOver)
             return fail(UpdateFailure.NO_INSTALLER)
         }
+        handedOver = dest
         installerOpenedMs = clock()
         _state.update { it.copy(phase = UpdatePhase.INSTALLER_OPEN, error = null) }
     }

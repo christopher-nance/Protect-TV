@@ -8,6 +8,7 @@ import android.content.pm.Signature
 import android.os.Build
 import androidx.core.content.FileProvider
 import java.io.File
+import java.util.UUID
 
 /**
  * The Android side of app updates. It reads package information and opens the system installer;
@@ -27,7 +28,12 @@ class AndroidUpdatePlatform(context: Context) : UpdatePlatform {
 
     private val signatureFlags: Int
         @Suppress("DEPRECATION")
-        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        get() = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> PackageManager.GET_SIGNING_CERTIFICATES
+            // Android 9 only collects an archive's certificates when GET_SIGNATURES is set.
+            Build.VERSION.SDK_INT == Build.VERSION_CODES.P -> PackageManager.GET_SIGNATURES or PackageManager.GET_SIGNING_CERTIFICATES
+            else -> PackageManager.GET_SIGNATURES
+        }
 
     private fun own(flags: Int): PackageInfo? = runCatching { pm.getPackageInfo(app.packageName, flags) }.getOrNull()
 
@@ -46,12 +52,13 @@ class AndroidUpdatePlatform(context: Context) : UpdatePlatform {
     @Suppress("DEPRECATION")
     private fun signers(info: PackageInfo?): List<ByteArray> {
         if (info == null) return emptyList()
-        val list: List<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            info.signingInfo?.apkContentsSigners?.toList().orEmpty()
-        } else {
-            info.signatures?.toList().orEmpty()
-        }
-        return list.map { it.toByteArray() }
+        val modern: List<Signature>? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.signingInfo?.apkContentsSigners?.toList() else null
+        return UpdateLogic.pickSigners(
+            Build.VERSION.SDK_INT,
+            modern?.map { it.toByteArray() },
+            info.signatures?.map { it.toByteArray() },
+        )
     }
 
     override fun installedSigners(): List<ByteArray> = signers(own(signatureFlags))
@@ -65,10 +72,11 @@ class AndroidUpdatePlatform(context: Context) : UpdatePlatform {
 
     private fun dir(): File = File(app.cacheDir, DIR)
 
-    override fun downloadFile(): File = File(dir().apply { mkdirs() }, FILE)
+    /** A fresh name every time: a file handed to the installer is never rewritten. */
+    override fun downloadFile(): File = File(dir().apply { mkdirs() }, "update-${UUID.randomUUID()}.apk")
 
-    override fun clearDownloads() {
-        dir().listFiles()?.forEach { runCatching { it.delete() } }
+    override fun clearDownloads(keep: File?) {
+        dir().listFiles()?.forEach { f -> if (keep == null || f.name != keep.name) runCatching { f.delete() } }
     }
 
     override fun canRequestInstall(): Boolean =
@@ -88,7 +96,6 @@ class AndroidUpdatePlatform(context: Context) : UpdatePlatform {
 
     private companion object {
         const val DIR = "updates"
-        const val FILE = "update.apk"
         const val AUTHORITY_SUFFIX = ".updates"
         const val APK_TYPE = "application/vnd.android.package-archive"
     }

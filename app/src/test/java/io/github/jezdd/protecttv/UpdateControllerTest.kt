@@ -39,8 +39,12 @@ class UpdateControllerTest {
         var cleared = 0
         override fun installedSigners() = signers
         override fun inspect(apk: File) = info
-        override fun downloadFile() = File(tmp.root, "update.apk")
-        override fun clearDownloads() { cleared++; downloadFile().delete() }
+        var counter = 0
+        override fun downloadFile() = File(tmp.root, "update-${++counter}.apk")
+        override fun clearDownloads(keep: File?) {
+            cleared++
+            tmp.root.listFiles()?.forEach { if (keep == null || it.name != keep.name) it.delete() }
+        }
         override fun canRequestInstall() = canInstall
         override fun openInstaller(apk: File): Boolean { if (installerWorks) opened++; return installerWorks }
     }
@@ -155,7 +159,7 @@ class UpdateControllerTest {
         r.controller.install(); r.controller.join()
         assertEquals(UpdatePhase.INSTALLER_OPEN, r.controller.state.value.phase)
         assertEquals(1, r.platform.opened)
-        assertTrue(File(tmp.root, "update.apk").exists())
+        assertTrue(File(tmp.root, "update-1.apk").exists())
     }
 
     @Test fun installRefusesWhenNotAllowedBeforeDownloading() = runBlocking {
@@ -183,7 +187,7 @@ class UpdateControllerTest {
         assertEquals(reason.text, r.controller.state.value.error)
         assertEquals(UpdatePhase.IDLE, r.controller.state.value.phase)
         assertEquals(0, r.platform.opened)
-        assertFalse(File(tmp.root, "update.apk").exists())
+        assertTrue(tmp.root.listFiles().isNullOrEmpty())
     }
 
     @Test fun differentSigningKeyIsRefusedAndDeleted() =
@@ -205,7 +209,7 @@ class UpdateControllerTest {
     @Test fun installerThatWontOpenIsReportedAndCleaned() =
         refused({ p, _ -> p.installerWorks = false }, UpdateFailure.NO_INSTALLER)
 
-    @Test fun abandonedInstallerDownloadIsRemoved() = runBlocking {
+    @Test fun installerFileSurvivesTheGraceTimer() = runBlocking {
         val r = rig { _, _, src -> src.latest = newer() }
         r.controller.install(); r.controller.join()
         r.now += 60_000
@@ -214,7 +218,41 @@ class UpdateControllerTest {
         r.now += 120_000
         r.controller.tick(false)
         assertEquals(UpdatePhase.IDLE, r.controller.state.value.phase)
-        assertFalse(File(tmp.root, "update.apk").exists())
+        // Released from the installer state, but the file the installer may be reading stays.
+        assertTrue(File(tmp.root, "update-1.apk").exists())
+    }
+
+    @Test fun startAgainNeverRewritesOrDeletesTheHandedOverFile() = runBlocking {
+        val r = rig { _, _, src -> src.latest = newer() }
+        r.controller.install(); r.controller.join()
+        val first = File(tmp.root, "update-1.apk")
+        assertEquals("data", first.readText())
+        r.controller.install(); r.controller.join()
+        assertTrue(first.exists())
+        assertEquals("data", first.readText())
+        assertTrue(File(tmp.root, "update-2.apk").exists())
+        assertEquals(2, r.platform.opened)
+    }
+
+    @Test fun failedSecondAttemptKeepsTheHandedOverFile() = runBlocking {
+        val r = rig { _, _, src -> src.latest = newer() }
+        r.controller.install(); r.controller.join()
+        r.platform.info = ApkInfo(r.platform.packageName, "1.5.0", 10500, listOf(byteArrayOf(1)))
+        r.controller.install(); r.controller.join()
+        assertEquals(UpdateFailure.SIGNER_MISMATCH.text, r.controller.state.value.error)
+        assertTrue(File(tmp.root, "update-1.apk").exists())
+        assertFalse(File(tmp.root, "update-2.apk").exists())
+    }
+
+    @Test fun blockWrittenUnderAWrongClockExpires() = runBlocking {
+        val r = rig(now = 1_000_000L) { _, st, _ ->
+            st.blockedUntilMs = 1_000_000L + UpdateLogic.MAX_RATE_LIMIT_WAIT_MS + 5_000_000L // weeks ahead
+        }
+        r.controller.checkNow(); r.controller.join()
+        assertEquals(1, r.source.latestCalls)
+        r.store.nextAutoMs = 0
+        r.controller.tick(true); r.controller.join()
+        assertEquals(2, r.source.latestCalls)
     }
 
     @Test fun wordsForTheScreen() {

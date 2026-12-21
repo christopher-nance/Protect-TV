@@ -266,6 +266,25 @@ object UpdateLogic {
     internal fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     /**
+     * True while a rate-limit block is in force. A block further ahead than the longest wait we
+     * ever store was written under a clock that has since moved, so it counts as over.
+     */
+    fun isBlocked(nowMs: Long, blockedUntilMs: Long): Boolean =
+        blockedUntilMs > nowMs && blockedUntilMs - nowMs <= MAX_RATE_LIMIT_WAIT_MS
+
+    /**
+     * Which certificate list to trust. Android 10 and later fill signingInfo for installed and
+     * archive files alike. On Android 9, getPackageArchiveInfo only collects certificates for
+     * GET_SIGNATURES, so signingInfo can be null there: the legacy list is used for both files,
+     * and signingInfo only if that is empty. Older versions have just the legacy list.
+     */
+    fun pickSigners(sdk: Int, signingInfo: List<ByteArray>?, legacy: List<ByteArray>?): List<ByteArray> {
+        val modern = signingInfo.orEmpty()
+        val old = legacy.orEmpty()
+        return if (sdk >= 29) modern.ifEmpty { old } else old.ifEmpty { modern }
+    }
+
+    /**
      * True only if both lists are non-empty and hold exactly the same certificates (compared by
      * SHA-256). An app signed by A and an update signed by A and B do not match.
      */
