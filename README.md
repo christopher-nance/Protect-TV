@@ -5,11 +5,6 @@
 Watch your **UniFi Protect** cameras on your TV. Protect TV is a free, stand-alone app for
 **Amazon Fire TV / FireStick**, **Android TV** and **Google TV**.
 
-> **This is a fork** of [jezdd/Protect-TV](https://github.com/jezdd/Protect-TV) that adds read-only
-> **network monitoring** from the UniFi Network API and tightens security (see *How it works*).
-> It is signed with a different key from the original, so it can't be installed over the original app:
-> uninstall that first.
-
 It talks directly to your UniFi console on your home network using the official Protect and Network
 Integration APIs. There's no cloud account, no extra server, and nothing to install on the console.
 
@@ -42,7 +37,7 @@ it never creates, changes or removes RTSP streams, so links used by your other a
 - Shows **RTSP OFF** on any camera without a stream switched on, and tells you how to turn it on in Protect
 
 ## Screenshots
-The screenshots below are from the original app; this fork's screens have a new look.
+The screenshots below predate the new interface introduced in 1.4.0.
 
 **Camera grid.** All your cameras at a glance, with the console name and app version in the header.
 
