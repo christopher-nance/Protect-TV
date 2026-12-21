@@ -76,6 +76,7 @@ fun SettingsScreen(
     onReviewCertificate: ((ConsoleCertificateChangedException) -> Unit)? = null,
     consoleName: String? = null,
     appVersion: String? = null,
+    updates: UpdateController? = null,
 ) {
     val embedded = focus != null
     var host by remember { mutableStateOf(initial.host) }
@@ -96,6 +97,7 @@ fun SettingsScreen(
     var audio by remember { mutableStateOf(initial.audio) }
     var showNetwork by remember { mutableStateOf(initial.showNetwork) }
     var startScreen by remember { mutableStateOf(initial.startScreen) }
+    var checkUpdates by remember { mutableStateOf(initial.checkUpdates) }
     var hostError by remember { mutableStateOf<String?>(null) }
     var keyError by remember { mutableStateOf<String?>(null) }
     val firstField = remember { FocusRequester() }
@@ -320,6 +322,15 @@ fun SettingsScreen(
                     },
                 )
 
+                TvLabel("UPDATES", Modifier.padding(top = 7.dp))
+                TvToggleRow(
+                    title = UpdateText.TOGGLE_TITLE,
+                    subtitle = UpdateText.TOGGLE_SUBTITLE,
+                    checked = checkUpdates,
+                    onChange = { checkUpdates = it },
+                )
+                if (updates != null) UpdateSettingsRows(updates)
+
                 if (pinned != null || streamPinned != null) {
                     Row(Modifier.padding(top = 7.dp), horizontalArrangement = Arrangement.spacedBy(Tv.Space6)) {
                         if (pinned != null) Column {
@@ -369,6 +380,7 @@ fun SettingsScreen(
                                         audio = audio,
                                         showNetwork = showNetwork,
                                         startScreen = startScreen,
+                                        checkUpdates = checkUpdates,
                                     )
                                 )
                             }

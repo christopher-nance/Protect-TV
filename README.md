@@ -34,6 +34,8 @@ it never creates, changes or removes RTSP streams, so links used by your other a
 - Points out things worth a look, worked out in the app: a device offline, a firmware update available, high CPU
   or memory, a port linked far below its speed, limited PoE, high Wi-Fi retries
 - Network sections can be turned off in Settings, and are hidden if the API key has no UniFi Network access
+- Optional **update check** (off by default): looks for a newer release of Protect TV on this project's GitHub page,
+  and installs it only when you ask, after checking that it is signed by the same key as the app you have
 - Shows **RTSP OFF** on any camera without a stream switched on, and tells you how to turn it on in Protect
 
 ## Screenshots
@@ -98,8 +100,24 @@ To update, install the newer APK over the old one. Your settings are kept.
   certificate, so the app can't check it against a public authority; instead it saves the certificate's
   fingerprint at setup and refuses to talk to anything presenting a different one. If the console's certificate
   really does change, the app stops and asks before trusting the new one.
-- It only ever connects to the address you enter: redirects are not followed, and any request that isn't a GET
-  to that address is blocked inside the app.
+- Towards your console, it only ever connects to the address you enter: redirects are not followed, and any request
+  that isn't a GET to that address is blocked inside the app.
+- **Updates (the one exception, and it is off by default).** If you switch on *Check for updates* in Settings, the app
+  asks `api.github.com` once a day for the latest release of `jezdd/Protect-TV` (the *Check now* row does it on
+  demand). That request carries no console address, no API key and nothing about you, only the app name and
+  version in the User-Agent. Nothing is downloaded until you choose *Download and install*. With the setting off the
+  app never contacts GitHub unless you press *Check now*. GitHub allows about 60 anonymous requests an hour per
+  address, so the app checks at most daily and backs off when GitHub says so.
+  - The update is fetched from `github.com/jezdd/Protect-TV/releases/download/...`; GitHub redirects that to a signed
+    address on a `githubusercontent.com` host, which the app checks itself before following. A separate, locked-down
+    connection is used for this, with Android's normal certificate checks. It is never used for your console and
+    never sees the console's certificate pinning or key. Files over 60 MB are refused.
+  - Before offering to install, the app checks that the file is an Android app with this app's package name, a
+    higher version than the one installed, and signed with **the same certificate** as the copy you have. Anything
+    else is deleted. So a copy you built yourself or one signed by someone else is told "signed with a different key"
+    and never offered an update from the official releases.
+  - Installing is done by Android's own installer and you confirm on the TV. Android may first ask you to allow
+    *Install unknown apps* for Protect TV. The app never installs silently.
 - The API key is stored in the app's private storage. Once saved it is never shown again (only its last four
   characters), and changing the console address means typing the key again.
 

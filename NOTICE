@@ -27,3 +27,6 @@ to app/src/main/res/font/inter_medium.ttf, inter_semibold.ttf, inter_bold.ttf an
 inter_extrabold.ttf. Inter is licensed under the SIL Open Font License, Version 1.1
 (https://openfontlicense.org).
 The full text of that licence, as shipped with Inter 4.1, is in LICENSES/OFL-Inter.txt.
+
+Permissions: besides network access, the app declares REQUEST_INSTALL_PACKAGES, used only to hand an update that
+it has verified to Android's installer, which asks the user. Update checks contact github.com (off by default).

@@ -29,6 +29,11 @@ data class AppSettings(
     val showNetwork: Boolean = true,
     /** Which screen the app opens on. */
     val startScreen: StartScreen = StartScreen.CAMERAS,
+    /**
+     * Once a day, ask github.com whether a newer Protect TV has been released. Off by default:
+     * the app otherwise only talks to the console. Nothing is downloaded until the user asks.
+     */
+    val checkUpdates: Boolean = false,
 ) {
     val isConfigured: Boolean get() = host.isNotBlank() && apiKey.isNotBlank()
 
@@ -55,6 +60,7 @@ class SettingsStore(context: Context) {
         showNetwork = if (prefs.contains("show_network")) prefs.getBoolean("show_network", true)
         else prefs.getBoolean("console_status", true),
         startScreen = StartScreen.fromStored(prefs.getString("start_screen", null)),
+        checkUpdates = prefs.getBoolean("check_updates", false),
     )
 
     fun save(s: AppSettings) {
@@ -68,6 +74,7 @@ class SettingsStore(context: Context) {
             .putBoolean("show_network", s.showNetwork)
             .putBoolean("console_status", s.showNetwork) // still written, for older versions
             .putString("start_screen", s.startScreen.name)
+            .putBoolean("check_updates", s.checkUpdates)
             .apply()
     }
 }

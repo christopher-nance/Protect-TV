@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,6 +67,8 @@ fun AppRoot(settings: AppSettings, inForeground: Boolean, onSaveSettings: (AppSe
     val appVersion = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
     }
+    val updates = rememberUpdateController(inForeground = inForeground, autoCheck = settings.checkUpdates)
+    val updateState by updates.state.collectAsState()
     val sections = remember(settings.showNetwork) { availableSections(settings.showNetwork) }
     var chosen by remember { mutableStateOf(startSection(settings.startScreen, settings.showNetwork)) }
     var previous by remember { mutableStateOf(Section.CAMERAS) }
@@ -115,12 +118,15 @@ fun AppRoot(settings: AppSettings, inForeground: Boolean, onSaveSettings: (AppSe
     val reviewing = review
     val consoleName = cameraState.consoleInfo?.name
     val snapshot = network.snapshot
-    val meta = headerMeta(
-        section = section,
-        cameraCount = if (cameraState.loading || cameraState.error != null) null else cameraState.cameras.size,
-        network = network.status,
-        deviceCount = snapshot?.devices?.size,
-        clientCount = snapshot?.takeIf { it.clientsFetchedAt != null }?.clients?.size,
+    val meta = withUpdateNote(
+        headerMeta(
+            section = section,
+            cameraCount = if (cameraState.loading || cameraState.error != null) null else cameraState.cameras.size,
+            network = network.status,
+            deviceCount = snapshot?.devices?.size,
+            clientCount = snapshot?.takeIf { it.clientsFetchedAt != null }?.clients?.size,
+        ),
+        UpdateText.headerNote(updateState),
     )
 
     // On the Wall the tabs dim after 30 s without a key press (they are on screen all day) and
@@ -291,6 +297,7 @@ fun AppRoot(settings: AppSettings, inForeground: Boolean, onSaveSettings: (AppSe
                             onReviewCertificate = { review = it },
                             consoleName = consoleName,
                             appVersion = appVersion,
+                            updates = updates,
                         )
                     }
                 }

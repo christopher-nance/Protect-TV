@@ -568,6 +568,9 @@ fun headerMeta(
     }
 }
 
+/** The header's few words, with the update note after them when there is one. */
+fun withUpdateNote(meta: String, note: String?): String = if (note == null) meta else "$meta · $note"
+
 private fun networkCounts(section: Section, deviceCount: Int?, clientCount: Int?): String {
     val clients = clientCount?.let { plural(it, "client", "clients") }
     if (section == Section.CLIENTS) return clients ?: "Reading clients"
